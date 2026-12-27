@@ -16,25 +16,31 @@ Host-side tools (parser, visualizer) live on the `main` branch of zTracer.
 
 ```text
 zTracer/
-├── CMakeLists.txt                   # component root entry point
+├── CMakeLists.txt                    # component root entry point
+├── LICENSE.txt
 ├── config/
-│   ├── CMakeLists.txt               # app-area entry point (guards CMakeLists.txt)
-│   ├── Kconfig                      # zTracer options (enabled by default)
-│   ├── prj_balsam_apss_board.conf   # balsam APSS 64-bit
-│   ├── prj_balsam_apss32_board.conf # balsam APSS 32-bit
-│   └── prj_qemu_cortex_a53.conf     # QEMU Cortex-A53 SMP
-├── dts/                             # per-board devicetree overlays
-├── include/                         # public headers
-├── src/                             # probe implementation
+│   ├── CMakeLists.txt                # app-area entry point (guards CMakeLists.txt)
+│   ├── Kconfig                       # zTracer options (default n; board confs enable it)
+│   ├── prj_balsam_apss_board.conf    # balsam APSS 64-bit
+│   ├── prj_balsam_apss32_board.conf  # balsam APSS 32-bit
+│   ├── prj_cacao_apss_board.conf     # cacao APSS 64-bit
+│   ├── prj_cacao_apss32_board.conf   # cacao APSS 32-bit
+│   └── prj_qemu_cortex_a53.conf      # QEMU Cortex-A53 SMP
+├── dts/                              # per-board devicetree overlays
+├── include/                          # public headers
+├── src/                              # probe implementation
 ├── tests/
-│   └── ztests/                      # ztest suites (CONFIG_ZTRACER_ZTEST)
+│   └── ztests/                       # ztest suites (CONFIG_ZTRACER_ZTEST)
 └── README.md
 ```
 
 ## Disabling
 
-zTracer is **enabled by default**. To disable it for a build, set
-`CONFIG_ZTRACER_PROBE_MOD_ENABLED=n` in your board conf file.
+zTracer's Kconfig option defaults to `n`. The Balsam and Cacao board conf
+files set `CONFIG_ZTRACER_PROBE_MOD_ENABLED=y`, so it is **enabled by
+default** on those targets; `prj_qemu_cortex_a53.conf` leaves it disabled
+by default. To change this for a build, set
+`CONFIG_ZTRACER_PROBE_MOD_ENABLED=y` or `=n` in your board conf file.
 
 ## Capturing a trace
 
@@ -54,15 +60,18 @@ Expected after a fresh boot:
 ```
 trace_status:
   state       = DISABLED
-  used        = 0 / 524288 bytes (0%)
+  used        = 0 / 2097152 bytes (0%)
+  free        = 2097152 bytes
   buffer full = no
+  auto-stop   = not set
   started     = not yet
+  time taken  = 0.000 s
 ```
 
 Start tracing:
 
 ```
-uart:~$ trace_start          # runs until buffer is full (~2.7 s at full event rate)
+uart:~$ trace_start          # runs until buffer is full (~10.8 s at full event rate)
 uart:~$ trace_start 5        # stops after 5 s or when full, whichever comes first
 ```
 
@@ -79,21 +88,25 @@ Check status when full:
 ```
 trace_status:
   state       = DISABLED
-  used        = 524258 / 524288 bytes (99%)
+  used        = 2096632 / 2097152 bytes (99%)
+  free        = 520 bytes
   buffer full = YES
+  auto-stop   = not set
   started     = yes (once this boot)
+  time taken  = 10.812 s
 ```
 
 ### Mode B — Boot-time capture (`CONFIG_ZTRACER_BOOT_TIME_ENABLE=y`)
 
-Set `CONFIG_ZTRACER_BOOT_TIME_ENABLE=y` in `config/prj_balsam_apss_board.conf`
-(or the 32-bit variant), rebuild, and flash. The boot console will print:
+Set `CONFIG_ZTRACER_BOOT_TIME_ENABLE=y` in your board's `config/prj_<board>.conf`
+(e.g. `prj_balsam_apss_board.conf` or `prj_cacao_apss32_board.conf`), rebuild,
+and flash. The boot console will print:
 
 ```
 zTracer: boot-time capture enabled — tracing from boot
 ```
 
-Tracing starts immediately at APPLICATION/0 and the buffer fills in ~2.7 s at
+Tracing starts immediately at APPLICATION/0 and the buffer fills in ~10.8 s at
 full event rate. `trace_start` / `trace_stop` still work normally.
 `trace_status` will show `started = yes` from the first prompt.
 
@@ -113,8 +126,8 @@ uart:~$ trace_save /data:/ztrace/run2.bin     # saves to a custom path
 Expected output:
 
 ```
-trace_save: writing 524258 bytes to /data:/ztrace/ztrace.bin ...
-trace_save: saved 524258 bytes to /data:/ztrace/ztrace.bin in 312 ms
+trace_save: writing 2096632 bytes to /data:/ztrace/ztrace.bin ...
+trace_save: saved 2096632 bytes to /data:/ztrace/ztrace.bin in 1203 ms
 trace_save: saved metadata (41234 bytes) to /data:/ztrace/metadata
 Pull the ztrace/ from filesystem to host.
 ```
@@ -206,10 +219,46 @@ Re-running `ztracer_viewer ztrace/` is fast on subsequent launches: the
 decoded `trace.txt` is cached in `ztrace/` and only re-decoded if
 `ztrace.bin` changes.
 
+## CPU load and synthetic stress testing
+
+Two additional shell commands help diagnose CPU load independently of a
+capture:
+
+```
+uart:~$ cpu_load            # per-CPU load over a 100 ms window (default)
+uart:~$ cpu_load 500        # sample over a custom window, in ms
+```
+
+```
+uart:~$ cpu_stress                  # trapezoidal load: 5s ramp up / 5s hold / 5s ramp down
+uart:~$ cpu_stress start 10 20      # custom ramp_s / hold_s
+uart:~$ cpu_stress stop             # abort immediately
+uart:~$ cpu_stress status           # print current phase and per-CPU target %
+```
+
+`cpu_stress` spawns one low-priority worker thread per CPU that drives that
+core's load from 0% → 100% → hold → 0%, useful for generating a known,
+repeatable load pattern while capturing a trace with `trace_start`.
+
+## Running the ztest suites
+
+Unit tests for the probe live under `tests/ztests/` and are gated by
+`CONFIG_ZTRACER_ZTEST` (off by default, depends on `CONFIG_ZTEST`). Set
+`CONFIG_ZTRACER_ZTEST=y` in your board conf file to build and run:
+
+| Suite | Covers |
+|---|---|
+| `ztracer_lifecycle_suite` | `ztracer_probe_mod_init/start/stop`, threshold callback API |
+| `ztracer_metadata_suite` | Embedded CTF TSDL metadata blob accessors |
+| `ztracer_fp_walk_suite` | Frame-pointer chain walking primitives (ARM/ARM64 only) |
+| `ztracer_heap_suite` | `k_malloc`/`k_realloc`/`k_free` under the heap profiler's `--wrap` |
+
 ## Supported targets
 
 | Board | Backend |
 |---|---|
 | balsam APSS 64-bit (`balsam_apss_board`) | CTF + RAM buffer |
 | balsam APSS 32-bit (`balsam_apss32_board`) | CTF + RAM buffer |
+| cacao APSS 64-bit (`cacao_apss_board`) | CTF + RAM buffer |
+| cacao APSS 32-bit (`cacao_apss32_board`) | CTF + RAM buffer |
 | QEMU Cortex-A53 SMP (`qemu_cortex_a53`) | CTF + UART |
